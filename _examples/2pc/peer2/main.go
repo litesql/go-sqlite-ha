@@ -47,11 +47,12 @@ func main() {
 	db := sql.OpenDB(c)
 	defer db.Close()
 
-	_, err = db.ExecContext(context.Background(), `
+	time.Sleep(250 * time.Millisecond)
+
+	if err := execWithRetry(context.Background(), db, `
 		CREATE TABLE IF NOT EXISTS users(name TEXT);
 		INSERT INTO users VALUES('HA user 2PC peer2');
-	`)
-	if err != nil {
+	`); err != nil {
 		slog.Error("Failed to create table and insert data", "error", err)
 	} else {
 		slog.Info("Table created and data inserted successfully")
@@ -63,10 +64,26 @@ func main() {
 	<-done
 }
 
+func execWithRetry(ctx context.Context, db *sql.DB, query string) error {
+	var err error
+	for attempt := range 5 {
+		if attempt > 0 {
+			time.Sleep(time.Duration(150*(attempt+1)) * time.Millisecond)
+		}
+		_, err = db.ExecContext(ctx, query)
+		if err == nil {
+			return nil
+		}
+		slog.Debug("retrying 2PC execution after contention", "attempt", attempt+1, "error", err)
+	}
+	return err
+}
+
 func checkPeerConn(ctx context.Context, remote, token string, chErr chan error) {
 	u, err := url.Parse(remote)
 	if err != nil {
 		chErr <- err
+		return
 	}
 
 	var dialOpts []grpc.DialOption
@@ -87,41 +104,48 @@ func checkPeerConn(ctx context.Context, remote, token string, chErr chan error) 
 	}
 	defer cc.Close()
 
+	ticker := time.NewTicker(500 * time.Millisecond)
+	defer ticker.Stop()
+
 	for {
+		slog.Debug("checking peer", "remote", remote)
+		if err := pingPeer(ctx, cc); err == nil {
+			chErr <- nil
+			return
+		}
 		select {
 		case <-ctx.Done():
 			chErr <- ctx.Err()
 			return
-		case <-time.Tick(1 * time.Second):
-			slog.Debug("checking peer", "remote", remote)
-			client, err := sqlv1.NewDatabaseServiceClient(cc).ChangeSet(ctx)
-			if err != nil {
-				continue
-			}
-			defer client.CloseSend()
-
-			err = client.Send(&sqlv1.ChangeSetRequest{
-				Type: sqlv1.CangeSetRequestType_CHANGESET_REQUEST_TYPE_PING,
-			})
-			if err != nil {
-				chErr <- err
-				return
-			}
-
-			resp, err := client.Recv()
-			if err != nil {
-				chErr <- err
-				return
-			}
-
-			if resp.Error != "" {
-				chErr <- fmt.Errorf("ping error: %w", err)
-				return
-			}
-
-			chErr <- nil
+		case <-ticker.C:
 		}
 	}
+}
+
+func pingPeer(ctx context.Context, cc *grpc.ClientConn) error {
+	pingCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+
+	client, err := sqlv1.NewDatabaseServiceClient(cc).ChangeSet(pingCtx)
+	if err != nil {
+		return err
+	}
+	defer client.CloseSend()
+
+	if err := client.Send(&sqlv1.ChangeSetRequest{
+		Type: sqlv1.CangeSetRequestType_CHANGESET_REQUEST_TYPE_PING,
+	}); err != nil {
+		return err
+	}
+
+	resp, err := client.Recv()
+	if err != nil {
+		return err
+	}
+	if resp.Error != "" {
+		return fmt.Errorf("ping error: %s", resp.Error)
+	}
+	return nil
 }
 
 type grpcCredentials struct {
