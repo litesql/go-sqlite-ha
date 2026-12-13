@@ -40,6 +40,10 @@ func (c moderncConn) UnwrapSQLiteConn() driver.Conn {
 
 type hooksAdapter struct{}
 
+func (a *hooksAdapter) NoHooksConnector(dsn string) (driver.Connector, error) {
+	return sqlite.NewConnector(dsn)
+}
+
 func (a *hooksAdapter) WrapConn(c driver.Conn, _ *ha.Connector) (ha.SQLiteConn, error) {
 	sqliteConn, ok := c.(SQLiteConn)
 	if !ok {

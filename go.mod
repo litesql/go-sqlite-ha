@@ -3,7 +3,7 @@ module github.com/litesql/go-sqlite-ha
 go 1.27.0
 
 require (
-	github.com/litesql/go-ha v0.18.5
+	github.com/litesql/go-ha v0.19.0
 	modernc.org/sqlite v1.64.0
 )
 
